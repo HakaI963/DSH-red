@@ -52,7 +52,7 @@ The top of the phone control page says what's missing:
 - Safe mode is on: return to normal mode.
 - Accessibility is off: tap **Turn on**. For a sideloaded app, allow restricted settings first.
 
-If a task stopped midway: turning the screen off, locking the phone, or DSH making no new move for 3 minutes ends it. See [Phone control](04-phone-control.md).
+If a task stopped midway: DSH making no new move for 3 minutes ends it, and stopping the engine or phone control ends every task. Turning the screen off or locking the phone does not end it: steps that need the display report that the screen is off until you unlock the phone. See [Phone control](04-phone-control.md).
 
 ## The floating bar is in the way
 

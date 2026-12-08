@@ -6,7 +6,7 @@ Android `AccessibilityService.onInterrupt` 请求打断服务正在提供的反�
 
 目前本服务没有持有持续 TTS、音频或振动反馈任务。悬浮条的 `announceForAccessibility` 将事件交给无障碍系统，长按球的 `performHapticFeedback` 是一次性反馈；不为这些调用增加整项任务取消。此回调只记录收到反馈中断，今后若新增本服务持有的持续反馈，必须在这里只停止该反馈。
 
-用户在 App、通知、悬浮条、确认框、handoff 明确停止，以及屏幕关闭、服务解绑/销毁、引擎结束，仍保留各自原停止路径。禁止吞掉 worker Interrupted、忽略 owner 失效、把 gesture onCancelled 改成成功或自动重试。
+用户在 App、通知、悬浮条、确认框、handoff 明确停止，以及服务解绑/销毁、引擎结束，仍保留各自原停止路径。熄屏和锁屏不是停止路径：任务继续跑，需要屏幕的步骤自己报告「屏幕已关闭」。禁止吞掉 worker Interrupted、忽略 owner 失效、把 gesture onCancelled 改成成功或自动重试。
 
 仅调试构建的既有 A11yProbe 增加公开 `AccessibilityManager.interrupt()` 触发与 task 快照读取。保持 FLAG_DEBUGGABLE 和 android.permission.DUMP 门禁；不自动触发，不从助手工具暴露。该请求影响设备上所有绑定服务的反馈，owner仅在自有测试设备主动执行。
 

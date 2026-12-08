@@ -125,22 +125,10 @@ class DshProcess(
         // The engine runs as root: the folders the app writes into are handed
         // to the app, so a root-owned folder cannot refuse its files.
         ChrootRuntime.ensureAppFolders(rootfs)
-        // In the chroot the pid file lives in the tree the app owns: /tmp is a
-        // root-owned tmpfs, and the app cannot delete a file it does not own.
-        val pidFile = File(rootfs, "root/.dsh/dsh-app/dsh-web.pid")
-        pidFile.delete() // also removes a stale/dangling symlink; never reuse a previous run's PID
-        check(!java.nio.file.Files.exists(pidFile.toPath(), java.nio.file.LinkOption.NOFOLLOW_LINKS)) { "cannot remove stale runtime pid file" }
-        // The engine's log holds this run only: an earlier run's token line
-        // would be read as this run's token (the port it names is the earlier
-        // one), and the engine would refuse every request with it.
-        val logFile = File(rootfs, "root/.dsh/dsh-app/dsh-web.log")
-        if (logFile.exists() && !logFile.delete()) {
-            // The folder still belongs to an earlier install: root hands it
-            // over, and the file goes with it. The launch script truncates the
-            // log anyway, so a file that stays is not a reason to give up.
-            ChrootRuntime.chownToApp(logFile.parentFile ?: logFile)
-            logFile.delete()
-        }
+        // The pid file is removed as root: /tmp is a root-owned tmpfs and a
+        // previous run may have left a stale or dangling link behind there.
+        ChrootRuntime.delete(rootfs, "root/.dsh/dsh-app/dsh-web.pid")
+        check(!ChrootRuntime.exists(rootfs, "root/.dsh/dsh-app/dsh-web.pid")) { "cannot remove stale runtime pid file" }
         port = pickPort()
         val tmp = File(context.cacheDir, "chroot-tmp").apply { mkdirs() }
         val vars = mapOf(
@@ -193,17 +181,17 @@ class DshProcess(
         // The guest command runs from a script inside the chroot: no quoting
         // problems with the engine's own arguments.
         val script = ChrootRuntime.launchScript(argv.map { expand(it) }, emptyMap(), port)
-        val scriptFile = File(rootfs, ChrootRuntime.LAUNCH_SCRIPT.removePrefix("/"))
-        scriptFile.parentFile?.mkdirs()
-        try {
-            scriptFile.writeText(script)
-        } catch (error: java.io.IOException) {
-            // The tree still belongs to an earlier install of this app: root
-            // hands this folder over, and the write goes through.
-            ChrootRuntime.chownToApp(scriptFile.parentFile ?: scriptFile)
-            scriptFile.writeText(script)
+        // Install the script as root: an app write under /data/local can be
+        // refused by SELinux whatever the uid owner is, and that was the
+        // restart failure ("launch.sh: open failed: EACCES").
+        check(ChrootRuntime.writeText(rootfs, ChrootRuntime.LAUNCH_SCRIPT, script, "755")) {
+            "cannot write the launch script into the chroot"
         }
-        scriptFile.setExecutable(true)
+        // Create the engine's log as an app-readable file before root's shell
+        // truncates it: a root-created log under a restrictive umask would hide
+        // the startup token from the app's tailer, which then times out even
+        // though the engine is running fine.
+        ChrootRuntime.writeText(rootfs, "root/.dsh/dsh-app/dsh-web.log", "", "644")
 
         val phoneStorageMount = binds.any { it == "/storage" || it.endsWith(":/sdcard") }
         val builder = ProcessBuilder(ChrootRuntime.launchCommand(context, phoneStorageMount)).directory(context.filesDir)
@@ -258,8 +246,18 @@ class DshProcess(
             synchronized(this) {
                 // Token detection and stop share this lock; a late deadline cannot retire either.
                 if (process === p && p.isAlive && !readyReported && !stopping) {
-                    startupTokenTimedOut = true
-                    failStart("no startup token received within ${TOKEN_TIMEOUT_MS / 1000}s")
+                    // The log is written by root inside the chroot; on a ROM
+                    // where the app's tailer cannot read it, ask root for the
+                    // token line before giving up on an engine that is healthy.
+                    val logPath = "${ChrootRuntime.ROOT}/root/.dsh/dsh-app/dsh-web.log"
+                    val tokenLine = runCatching {
+                        ChrootRuntime.root("grep -m1 -E 'token=' '$logPath' 2>/dev/null || true", 20_000).trim()
+                    }.getOrDefault("")
+                    if (tokenLine.isNotEmpty()) detectToken(tokenLine)
+                    if (!readyReported) {
+                        startupTokenTimedOut = true
+                        failStart("no startup token received within ${TOKEN_TIMEOUT_MS / 1000}s")
+                    }
                 }
             }
         }
@@ -417,7 +415,22 @@ class DshProcess(
      *
      * @return the base URL and the token, or null when the engine wrote none.
      */
-    fun currentEndpoint(): Pair<String, String>? = endpointFromLog(File(rootfs, "root/.dsh/dsh-app/dsh-web.log"))
+    fun currentEndpoint(): Pair<String, String>? {
+        val file = File(rootfs, "root/.dsh/dsh-app/dsh-web.log")
+        if (!file.isFile) return null
+        var found: Pair<String, String>? = null
+        try {
+            file.forEachLine { line ->
+                val match = TOKEN_URL.find(line) ?: return@forEachLine
+                val url = match.value
+                val port = TOKEN_PORT.find(url)?.groupValues?.get(1)?.toIntOrNull() ?: return@forEachLine
+                val token = TOKEN_PARAM.find(url)?.groupValues?.get(1) ?: return@forEachLine
+                found = "http://127.0.0.1:$port" to token
+            }
+        } catch (_: Exception) {
+        }
+        return found
+    }
 
     /**
      * Tails the engine's log file: the token line and the runtime log the app
@@ -470,10 +483,13 @@ class DshProcess(
 
     @Synchronized private fun detectToken(line: String) {
         if (readyReported || stopping) return
-        val (urlPort, token) = tokenLine(line) ?: return
+        val match = TOKEN_URL.find(line) ?: return
+        val url = match.value
         // Only this run's line: a token from an earlier run names that run's
         // port, and the engine would refuse every request with it.
+        val urlPort = TOKEN_PORT.find(url)?.groupValues?.get(1)?.toIntOrNull()
         if (urlPort != null && urlPort != port) return
+        val token = TOKEN_PARAM.find(url)?.groupValues?.get(1) ?: return
         readyReported = true
         startupSignal.countDown()
         val base = "http://127.0.0.1:$port"
@@ -581,41 +597,6 @@ class DshProcess(
         private val TOKEN_PARAM = Regex("""[?&#]token=([A-Za-z0-9._~%-]+)""")
         private val TOKEN_PORT = Regex("""://[^/]*?:(\d+)""")
         private val SECRET_KEY = Regex("(?i)(key|token|secret|password)")
-
-        /**
-         * The port and the token a line of the engine's log names.
-         *
-         * The port is null when the line names no port; the token is never
-         * null when a token line was found.
-         */
-        internal fun tokenLine(line: String): Pair<Int?, String>? {
-            val match = TOKEN_URL.find(line) ?: return null
-            val url = match.value
-            val port = TOKEN_PORT.find(url)?.groupValues?.get(1)?.toIntOrNull()
-            val token = TOKEN_PARAM.find(url)?.groupValues?.get(1) ?: return null
-            return port to token
-        }
-
-        /**
-         * The endpoint the engine's own log names.
-         *
-         * The last token line in it is the run that is serving now. An earlier
-         * run's line is ignored: the app asks for the endpoint again when a
-         * connection fails, and a token from an earlier run keeps it out.
-         */
-        internal fun endpointFromLog(file: File): Pair<String, String>? {
-            if (!file.isFile) return null
-            var found: Pair<String, String>? = null
-            try {
-                file.forEachLine { line ->
-                    val (port, token) = tokenLine(line) ?: return@forEachLine
-                    if (port == null) return@forEachLine
-                    found = "http://127.0.0.1:$port" to token
-                }
-            } catch (_: Exception) {
-            }
-            return found
-        }
 
         fun canConnect(port: Int): Boolean = try {
             Socket().use { it.connect(InetSocketAddress("127.0.0.1", port), 500); true }

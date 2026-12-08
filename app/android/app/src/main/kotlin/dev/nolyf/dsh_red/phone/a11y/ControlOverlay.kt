@@ -382,7 +382,7 @@ internal class ControlOverlay(private val service: AccessibilityService) : UserG
         return hide && (pill != null || confirmCard != null || handoffCard != null)
     }
 
-    /** Screen off, lock, Stop elsewhere, service going away: answer everything pending with STOP. */
+    /** Answer everything pending with STOP. */
     fun stopAll() {
         val shared = sharedPrompt
         val confirm = pendingConfirm

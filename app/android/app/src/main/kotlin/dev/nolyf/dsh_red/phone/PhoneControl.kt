@@ -48,7 +48,8 @@ import java.util.concurrent.TimeUnit
  * Process-wide owner of phone control on Android: the master switch and app lists (prefs), the
  * bridge's lifecycle around the engine (started before DSH launches, stopped when it exits, never
  * in safe mode), the [PhoneEnv] the core runs against, the task's status line, the screen-off
- * stop, and the status pushed to Flutter. [dev.nolyf.dsh_red.runtime.RuntimeController]
+ * signal that ends a pending self-check, and the status pushed to Flutter.
+ * [dev.nolyf.dsh_red.runtime.RuntimeController]
  * calls [prepareLaunch] / [launched] / [onEngineReady] / [onEngineStopped].
  */
 class PhoneControl private constructor(private val app: Context) : PhoneEnv, ControlListener {
@@ -672,12 +673,12 @@ class PhoneControl private constructor(private val app: Context) : PhoneEnv, Con
         val receiver = object : BroadcastReceiver() {
             override fun onReceive(context: Context, intent: Intent) {
                 if (intent.action != Intent.ACTION_SCREEN_OFF) return
+                // The screen going off never ends a task: what the person asked for keeps running,
+                // and only steps that need the display report it (MainScreenDriver.availability).
+                // The self-check is the exception: it launches a target app and captures its
+                // frames, which a dark, locked screen cannot show.
                 selfCheck.stop()
                 preview.refresh()
-                background.requestInterrupt {
-                    sessions.stopAll("熄屏") // l10n:keep agent stop reason
-                }
-                cleanupIo.execute { background.finishInterrupt() }
             }
         }
         return try {

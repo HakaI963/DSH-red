@@ -89,14 +89,9 @@ object GuestSetup {
         val path = if (safe) "${SafeMode.HOME.removePrefix("/")}/dsh-app/diagnostics.md" else DIAGNOSTICS_FILE
         val main = File(rootfs, path)
         val dir = main.parentFile ?: throw IOException("no diagnostics directory")
-        if (!dir.isDirectory && !dir.mkdirs()) throw IOException("cannot create ${dir.path}")
         val file = if (manual) File(dir, "diagnostics-manual.md") else main
-        val temp = File(dir, ".${file.name}.dsh-tmp")
-        try {
-            temp.writeText(markdown)
-            if (!temp.renameTo(file)) throw IOException("cannot replace ${file.path}")
-        } finally {
-            temp.delete()
+        if (!ChrootRuntime.writeText(rootfs, file.relativeTo(rootfs).path, markdown)) {
+            throw IOException("cannot write ${file.path}")
         }
         return file
     }
@@ -153,8 +148,7 @@ object GuestSetup {
                     if (directEngine) "${rootfs.canonicalPath}/root/.dsh/dsh-app/diagnostics.md"
                     else "\$DSH_HOME/dsh-app/diagnostics.md",
                 )
-            file.parentFile?.mkdirs()
-            if (!file.exists() || file.readText() != text) file.writeText(text)
+            ChrootRuntime.writeText(rootfs, file.relativeTo(rootfs).path, text)
         } catch (_: Exception) {
         }
     }
@@ -205,11 +199,24 @@ object GuestSetup {
         }
         var stage = DnsConfigStage.PREPARE
         try {
+            // Root owns the whole chroot, so go through su: a direct app write
+            // under /data/local is refused on some ROMs whatever the uid is.
+            if (ChrootRuntime.writeText(rootfs, "etc/resolv.conf", text)) {
+                return DnsConfigReport(DnsConfigOutcome.WRITTEN, requested)
+            }
             val etc = File(rootfs, "etc")
             if (!etc.isDirectory && !etc.mkdirs() && !etc.isDirectory) throw IOException("Cannot prepare resolver directory")
             val target = File(etc, "resolv.conf")
             stage = DnsConfigStage.READ
-            if (target.isFile && target.readText() == text) return DnsConfigReport(DnsConfigOutcome.UNCHANGED, requested)
+            // Reading first is only an optimisation: a resolv.conf left root-owned
+            // or as a dangling symlink by an earlier run must not stop the write —
+            // the whole file is replaced below anyway.
+            val unchanged = try {
+                target.isFile && target.readText() == text
+            } catch (_: Exception) {
+                false
+            }
+            if (unchanged) return DnsConfigReport(DnsConfigOutcome.UNCHANGED, requested)
             // Swapped in whole while DSH runs; also replaces a symlink (e.g. to systemd-resolved) with a plain file.
             val temp = File(etc, ".resolv.conf.dsh-tmp")
             stage = DnsConfigStage.WRITE

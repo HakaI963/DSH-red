@@ -87,7 +87,7 @@ internal class MainScreenDriver(private val service: PhoneA11yService, private v
     @Volatile private var focusRevision = 0L
     private val mainHandler = Handler(Looper.getMainLooper())
 
-    /** Bumped by [abort] (stop, screen off): loops and waits started before it give up. */
+    /** Bumped by [abort] (explicit stop, service teardown): loops and waits started before it give up. */
     @Volatile private var abortGen = 0L
 
     private class Snapshot(

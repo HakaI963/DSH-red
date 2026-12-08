@@ -466,7 +466,9 @@ class FilesChannel {
 
   final MethodChannel channel;
 
-  /// Android path of a local-engine file; null when it is not there.
+  /// Android path of a local-engine file the app can read itself (shared
+  /// storage, or the install-time `filesDir/runtime/rootfs` copy); null for a
+  /// file only the engine can read — the live chroot is root-owned.
   Future<String?> resolveGuest(String path) => channel.invokeMethod<String>('resolveGuest', {'path': path});
 
   /// Files under [phoneOutputDir] and the old `Download/DSH` (empty without phone

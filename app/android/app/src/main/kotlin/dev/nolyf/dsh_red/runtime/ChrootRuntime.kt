@@ -69,14 +69,19 @@ object ChrootRuntime {
      * The engine runs as root and creates what it needs there (its home, the
      * app's folder inside it, the workspace). A folder that root created
      * cannot be written by the app, and the app's launch script lives in one
-     * of them.
+     * of them. /opt/dsh-app holds the per-launch overlays (phone control,
+     * message search, subscription sign-in, voice input): when the engine left
+     * it root-owned, none of those could be written.
      */
     fun ensureAppFolders(rootfs: File): Boolean {
         val su = suBinary() ?: return false
         val uid = android.os.Process.myUid()
         val script = """
-            for d in '${rootfs.path}/root/.dsh' '${rootfs.path}/root/.dsh/dsh-app' '${rootfs.path}/root/workspace' '${rootfs.path}/etc'; do
-              [ -d "${'$'}d" ] && chown $uid:$uid "${'$'}d" 2>/dev/null
+            for d in '${rootfs.path}/root/.dsh' '${rootfs.path}/root/.dsh/dsh-app' '${rootfs.path}/root/workspace' '${rootfs.path}/etc' '${rootfs.path}/opt' '${rootfs.path}/opt/dsh-app'; do
+              if [ -d "${'$'}d" ]; then
+                chown -R $uid:$uid "${'$'}d" 2>/dev/null || true
+                chmod -R u+rwX "${'$'}d" 2>/dev/null || true
+              fi
             done
             echo done
         """.trimIndent()
@@ -94,6 +99,56 @@ object ChrootRuntime {
         val uid = android.os.Process.myUid()
         val script = "chown -R $uid:$uid '${path.absolutePath}' 2>/dev/null; echo done"
         return runCatching { runRootCommand(su, script, 120_000) }.isSuccess
+    }
+
+    /**
+     * Writes a file inside the chroot as root, then hands it to the app's uid.
+     *
+     * The app cannot rely on writing under /data/local itself: SELinux can
+     * refuse untrusted_app access to that label whatever the uid owner is, and
+     * an engine that ran as root leaves root-owned folders behind. Every guest
+     * file the app prepares at each launch (the launch script, the DNS file and
+     * the phone/search/auth/voice overlays) goes through here instead, so it
+     * works on any rooted phone rather than only on permissive ROMs.
+     *
+     * Base64 carries the bytes: no shell quoting of the file's content, and no
+     * need for a Context or an app-writable staging path.
+     */
+    fun writeText(rootfs: File, guestPath: String, text: String, mode: String = "644"): Boolean =
+        writeBytes(rootfs, guestPath, text.toByteArray(Charsets.UTF_8), mode)
+
+    /** Binary counterpart of [writeText]. */
+    fun writeBytes(rootfs: File, guestPath: String, bytes: ByteArray, mode: String = "644"): Boolean {
+        val su = suBinary() ?: return false
+        val dest = File(rootfs, guestPath.removePrefix("/")).absolutePath
+        val b64 = java.util.Base64.getEncoder().encodeToString(bytes)
+        val uid = android.os.Process.myUid()
+        val script = """
+            mkdir -p '${File(dest).parent}' 2>/dev/null || exit 1
+            printf '%s' '$b64' | base64 -d > '$dest.dsh-tmp' 2>/dev/null || exit 1
+            chmod $mode '$dest.dsh-tmp' 2>/dev/null || exit 1
+            chown $uid:$uid '$dest.dsh-tmp' 2>/dev/null || true
+            mv -f '$dest.dsh-tmp' '$dest' 2>/dev/null || exit 1
+            exit 0
+        """.trimIndent()
+        return runCatching { runRootCommand(su, script, 60_000) }.isSuccess
+    }
+
+    /** Removes a path inside the chroot as root (including a dangling link). */
+    fun delete(rootfs: File, guestPath: String): Boolean {
+        val su = suBinary() ?: return false
+        val dest = File(rootfs, guestPath.removePrefix("/")).absolutePath
+        return runCatching { runRootCommand(su, "rm -f '$dest'; true", 60_000) }.isSuccess
+    }
+
+    /** Whether a path (including a link) exists inside the chroot, checked as root. */
+    fun exists(rootfs: File, guestPath: String): Boolean {
+        val su = suBinary() ?: return false
+        val dest = File(rootfs, guestPath.removePrefix("/")).absolutePath
+        val out = runCatching {
+            runRootCommand(su, "if [ -e '$dest' ] || [ -L '$dest' ]; then echo yes; fi", 20_000)
+        }.getOrDefault("")
+        return out.contains("yes")
     }
 
     private val suCandidates = listOf(
@@ -180,6 +235,40 @@ object ChrootRuntime {
         onLog("[dsh-app] chroot: runtime copied")
     }
 
+    /**
+     * Ends every engine left over from an earlier run.
+     *
+     * In the chroot the engine runs as root: the app cannot signal it and
+     * cannot even read its /proc entries, so a leftover survives every
+     * cleanup the app can do on its own. It keeps the port and the write lock
+     * of the chats it had open, and the app then talks to an engine that is
+     * not its own. Only a process that runs from this chroot is touched.
+     */
+    fun killLeftoverEngines(): Int {
+        val su = suBinary() ?: return 0
+        val script = """
+            ended=0
+            for p in /proc/[0-9]*; do
+              pid=${'$'}{p#/proc/}
+              exe=`readlink "${'$'}p/exe" 2>/dev/null` || continue
+              case "${'$'}exe" in
+                "$ROOT"/*) kill -TERM "${'$'}pid" 2>/dev/null && ended=${'$'}((ended+1)) ;;
+              esac
+            done
+            sleep 1
+            for p in /proc/[0-9]*; do
+              pid=${'$'}{p#/proc/}
+              exe=`readlink "${'$'}p/exe" 2>/dev/null` || continue
+              case "${'$'}exe" in
+                "$ROOT"/*) kill -KILL "${'$'}pid" 2>/dev/null ;;
+              esac
+            done
+            echo "ended ${'$'}ended"
+        """.trimIndent()
+        val out = runCatching { runRootCommand(su, script, 60_000) }.getOrDefault("")
+        return Regex("ended (\\d+)").find(out)?.groupValues?.get(1)?.toIntOrNull() ?: 0
+    }
+
     /** Whether the chroot already holds this runtime version. */
     fun installedVersion(): String? {
         val marker = File(ROOT, "root/.dsh/dsh-app/runtime-version")
@@ -261,7 +350,11 @@ object ChrootRuntime {
                     access = item.optString("access", "readOnly"),
                 )
             }
-            if (out.isEmpty()) defaultMounts(false) else out
+            if (out.isEmpty()) return defaultMounts(false)
+            // A list saved before the built-ins were expanded must still gain
+            // the new ones; keep the person's choices for what is already there.
+            val targets = out.map { it.target }.toSet()
+            out + defaultMounts(false).filter { it.target !in targets }
         } catch (_: Exception) {
             defaultMounts(false)
         }
@@ -274,7 +367,21 @@ object ChrootRuntime {
         Mount("/data", "/data", true, "readWrite"),
         Mount("/system", "/system", true, "readOnly"),
         Mount("/apex", "/apex", true, "readOnly"),
+        // The rest of the Android userspace lives on separate mounts (dynamic
+        // partitions are not under /system). Bind them all read-only so the
+        // engine's AI agent can see the whole phone filesystem.
+        Mount("/vendor", "/vendor", true, "readOnly"),
+        Mount("/product", "/product", true, "readOnly"),
+        Mount("/system_ext", "/system_ext", true, "readOnly"),
+        Mount("/odm", "/odm", true, "readOnly"),
+        Mount("/oem", "/oem", true, "readOnly"),
+        Mount("/cache", "/cache", true, "readOnly"),
+        Mount("/metadata", "/metadata", true, "readOnly"),
+        Mount("/persist", "/persist", true, "readOnly"),
+        Mount("/mnt", "/mnt", true, "readOnly"),
         Mount("/mnt/user", "/mnt/user", true, "readOnly"),
+        Mount("/acct", "/acct", true, "readOnly"),
+        Mount("/config", "/config", true, "readOnly"),
         Mount("proc", "/proc", true, "readOnly"),
         Mount("sysfs", "/sys", true, "readOnly"),
         Mount("/dev", "/dev", true, "readOnly"),
@@ -315,42 +422,6 @@ object ChrootRuntime {
     fun shellQuote(value: String): String = "'" + value.replace("'", "'\\''") + "'"
 
     /**
-     * Ends every engine left over from an earlier run.
-     *
-     * In the chroot the engine runs as root: the app cannot signal it and
-     * cannot even read its /proc entries, so a leftover survives every cleanup
-     * the app can do on its own. It keeps the write lock of the chats it had
-     * open ("this chat is in use elsewhere"), and a second engine starts next
-     * to it. Only a process that runs from this chroot is touched.
-     *
-     * @return how many processes were asked to stop.
-     */
-    fun killLeftoverEngines(): Int {
-        val su = suBinary() ?: return 0
-        val script = """
-            ended=0
-            for p in /proc/[0-9]*; do
-              pid=${'$'}{p#/proc/}
-              exe=`readlink "${'$'}p/exe" 2>/dev/null` || continue
-              case "${'$'}exe" in
-                "$ROOT"/*) kill -TERM "${'$'}pid" 2>/dev/null && ended=${'$'}((ended+1)) ;;
-              esac
-            done
-            sleep 1
-            for p in /proc/[0-9]*; do
-              pid=${'$'}{p#/proc/}
-              exe=`readlink "${'$'}p/exe" 2>/dev/null` || continue
-              case "${'$'}exe" in
-                "$ROOT"/*) kill -KILL "${'$'}pid" 2>/dev/null ;;
-              esac
-            done
-            echo "ended ${'$'}ended"
-        """.trimIndent()
-        val out = runCatching { runRootCommand(su, script, 60_000) }.getOrDefault("")
-        return Regex("ended (\\d+)").find(out)?.groupValues?.get(1)?.toIntOrNull() ?: 0
-    }
-
-    /**
      * The launch script: the guest command from the runtime manifest with the
      * app's own environment added, run under `env -i` inside the chroot.
      */
@@ -379,7 +450,8 @@ object ChrootRuntime {
         }
         // The pid file in the chroot's own home is always visible to the app;
         // /tmp may be a tmpfs the app cannot see.
-        return "#!/bin/sh\necho \$\$ > /root/.dsh/dsh-app/dsh-web.pid\n" +
+        return "#!/bin/sh\numask 022\n" +
+            "echo \$\$ > /root/.dsh/dsh-app/dsh-web.pid\n" +
             "# The engine's own output goes to a file: the app may be frozen or gone,\n" +
             "# and a pipe it stops reading would block (or kill) the engine.\n" +
             "# The log holds this run only: an older run's token line would be read\n" +

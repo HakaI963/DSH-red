@@ -332,7 +332,7 @@ interface ControlListener {
     /** Called only inside a displayed status's own guard: the controls of the task it belongs to. */
     fun shownControls(): TaskControls? = null
 
-    /** Device-wide boundary: screen off, lock, or loss of the accessibility service. [reason] is Chinese. */
+    /** Device-wide boundary: the accessibility service went away. [reason] is Chinese. */
     fun onStopAllRequested(reason: String) {}
 
     /** The accessibility service connected or went away (for the `status` event). */

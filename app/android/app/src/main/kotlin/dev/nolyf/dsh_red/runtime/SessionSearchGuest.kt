@@ -42,10 +42,13 @@ object SessionSearchGuest {
 
     fun file(rootfs: File) = File(rootfs, PATCH.removePrefix("/"))
 
-    /** Writes the overlay; false when it could not be written, so this launch leaves it out. Cleanup is best effort. */
+    /** Writes the overlay as root; false when it could not be written, so this launch leaves it out. */
     fun writeFiles(rootfs: File): Boolean {
-        val target = file(rootfs)
+        if (ChrootRuntime.writeText(rootfs, PATCH, PATCH_YAML)) return true
+        // No root (unit tests on a desktop JVM): keep the plain write so the
+        // helper stays testable. On a phone without root the engine cannot run.
         return try {
+            val target = file(rootfs)
             val dir = target.parentFile ?: throw IOException("no parent for ${target.path}")
             if (!dir.isDirectory && !dir.mkdirs()) throw IOException("could not create ${dir.path}")
             if (!target.exists() || target.readText() != PATCH_YAML) {
@@ -60,7 +63,7 @@ object SessionSearchGuest {
             }
             true
         } catch (_: Exception) {
-            target.delete()
+            runCatching { file(rootfs).delete() }
             false
         }
     }
