@@ -15,10 +15,10 @@ import '../l10n/l10n.dart';
 import 'artifacts.dart';
 import 'connection_state.dart';
 
-/// Largest file fetched from a remote Host for open / share / save.
+/// Largest file fetched from a Host for open / share / save.
 const maxRemoteArtifactBytes = 300 * 1024 * 1024;
 
-/// Largest remote image fetched just to draw a thumbnail.
+/// Largest file fetched just to draw a thumbnail.
 const maxThumbnailBytes = 8 * 1024 * 1024;
 
 /// Why an artifact action could not run (beyond Host and platform errors).
@@ -54,11 +54,16 @@ String artifactErrorText(Object error) {
 
 /// Artifact files of the active connection.
 ///
-/// The local engine's files are already on the phone (inside the Linux
-/// environment, or in shared storage): Android gets them in place. A remote
-/// Host's file is downloaded once into the app cache (`artifacts/`), keyed by
-/// Host, session and path, and fetched again when the Host reports a new
-/// version.
+/// A path Android can already read (shared storage, a file already in the app
+/// cache) is handed over in place. Everything else is downloaded once into the
+/// app cache (`artifacts/`), keyed by Host, session and path, and fetched again
+/// when the Host reports a new version.
+///
+/// The local engine's own files count as "everything else": this fork runs it
+/// in a chroot on the phone's filesystem (`/data/local/DSH-red/chroot`) that is
+/// root-owned, while the native resolver only knows the install-time
+/// `filesDir/runtime/rootfs` copy. It answers null for the live files, and the
+/// engine then serves their bytes over its file API.
 class ArtifactFiles {
   ArtifactFiles({
     required this.connection,
@@ -121,6 +126,10 @@ class ArtifactFiles {
 
   /// An Android file holding [artifact]; [onProgress] gets 0–1 (null while
   /// the size is unknown) during a download.
+  ///
+  /// A path Android can read in place is returned as it is; anything else
+  /// (a remote Host's file, or the local engine's file inside its chroot) is
+  /// downloaded into the cache first.
   Future<File> materialize(
     String sessionId,
     Artifact artifact, {
@@ -131,12 +140,21 @@ class ArtifactFiles {
     if (conn == null) throw const ArtifactError('offline');
     if (conn.isLocal) {
       final host = await channel.resolveGuest(artifact.path);
-      if (host == null) throw const ArtifactError('missing');
-      return File(host);
+      // Shared storage and app-cache files come back as an Android path; the
+      // live chroot does not, so null falls through to the engine's download.
+      if (host != null) return File(host);
     }
     final client = conn.client;
     if (!client.canReadFileBytes) throw const ArtifactError('unsupported');
-    final stat = await client.statFile(sessionId, artifact.path);
+    final DshFileStat stat;
+    try {
+      stat = await client.statFile(sessionId, artifact.path);
+    } on DshRemoteException catch (error) {
+      // The engine is the authority on what a Session can see: only its
+      // not-found means the file is gone (the same code, for a remote Host).
+      if (error.code == 'workspace-file/not-found') throw const ArtifactError('missing');
+      rethrow;
+    }
     if (stat.bytes != null && stat.bytes! > maxBytes) throw const ArtifactError('workspace-file/too-large');
     final root = await _cacheRoot();
     final key = _fnv('${conn.hostId ?? conn.label}\n$sessionId\n${artifact.path}');

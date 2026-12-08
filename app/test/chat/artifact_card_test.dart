@@ -150,6 +150,29 @@ class _RemoteCarrier extends DshCarrier {
   Future<void> close() async {}
 }
 
+/// The local engine saying the Session has no such file.
+class _GoneCarrier extends DshCarrier {
+  final calls = <String>[];
+
+  @override
+  String get kind => 'memory';
+
+  @override
+  DshTracer? get tracer => null;
+
+  @override
+  Future<RpcResult> call(String endpoint, Map<String, Object?> args, {Duration? timeout}) async {
+    calls.add(endpoint);
+    return const RpcError(DshRemoteException('workspace-file/not-found', 'no entry at /root/workspace/missing.zip'));
+  }
+
+  @override
+  Future<DshMuxLink> openLink(MuxOptions options) => throw UnsupportedError('no streams');
+
+  @override
+  Future<void> close() async {}
+}
+
 void main() {
   setUpAll(loadTestFonts);
 
@@ -311,7 +334,10 @@ void main() {
     usePhoneView(tester);
     final android = _Android()..install(tester);
     const gone = Artifact(path: '/root/workspace/missing.zip', origin: ArtifactOrigin.written, turn: 1);
-    await tester.pumpWidget(_card([gone]));
+    final engine = _GoneCarrier();
+    await tester.pumpWidget(
+      _card([gone], connection: HostConnection(client: DshClient.withCarrier(engine), isLocal: true)),
+    );
     await tester.pumpAndSettle();
     await _menuAction(tester, '分享');
     await tester.tap(find.byKey(const ValueKey('share-to-file')));
@@ -319,6 +345,11 @@ void main() {
     await tester.tap(find.byKey(const ValueKey('share-file-send')));
     await tester.pumpAndSettle();
     expect(android.methods, ['resolveGuest']);
+    expect(
+      engine.calls.where((endpoint) => endpoint.startsWith('workspaceFiles/')),
+      ['workspaceFiles/stat'],
+      reason: 'the engine decides whether the file is there',
+    );
     expect(android.shares, isEmpty);
     expect(find.text('找不到这个文件了，可能已被删除或移走'), findsOneWidget);
   });
