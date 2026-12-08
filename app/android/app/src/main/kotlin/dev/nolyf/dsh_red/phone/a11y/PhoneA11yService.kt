@@ -1,15 +1,13 @@
 // Portions derived from Phase (https://github.com/CikeSeven/phase), used with the author's permission. See THIRD_PARTY_NOTICES.md.
-// Local changes: registers into PhoneRegistry; stops the task on screen off, interrupt and
-// unbind through ControlListener; debug-only probe.
+// Local changes: registers into PhoneRegistry; stops the task when the service is unbound or
+// destroyed, through ControlListener; debug-only probe.
 
 package dev.nolyf.dsh_red.phone.a11y
 
 import android.accessibilityservice.AccessibilityService
-import android.content.BroadcastReceiver
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
-import android.content.IntentFilter
 import android.content.pm.ApplicationInfo
 import android.content.res.Configuration
 import android.hardware.display.DisplayManager
@@ -49,7 +47,6 @@ class PhoneA11yService : AccessibilityService() {
     private var overlay: ControlOverlay? = null
     private var driver: MainScreenDriver? = null
     private var probe: A11yProbe? = null
-    private var receiverRegistered = false
     private var overlayContext: Context? = null
     private var destroyed = false
 
@@ -68,13 +65,6 @@ class PhoneA11yService : AccessibilityService() {
 
     /** User-initiated display captures must omit the service's own controls too. */
     internal fun hideControlOverlayForPetScreenshot(hide: Boolean) { overlay?.hideForCapture(hide) }
-
-    private val screenOff = object : BroadcastReceiver() {
-        override fun onReceive(context: Context, intent: Intent) {
-            // l10n:keep agent stop reason
-            if (intent.action == Intent.ACTION_SCREEN_OFF) stopAll("屏幕关闭了")
-        }
-    }
 
     override fun onServiceConnected() {
         if (destroyed) return
@@ -95,11 +85,6 @@ class PhoneA11yService : AccessibilityService() {
         instance = this
         PhoneRegistry.mainDriver = d
         PhoneRegistry.overlayGate = o
-        try {
-            val filter = IntentFilter(Intent.ACTION_SCREEN_OFF)
-            if (Build.VERSION.SDK_INT >= 33) registerReceiver(screenOff, filter, Context.RECEIVER_NOT_EXPORTED) else registerReceiver(screenOff, filter)
-            receiverRegistered = true
-        } catch (e: Exception) { Log.w(TAG, "screen-off receiver", e) }
         if (applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE != 0) probe = A11yProbe(this, d, o).also { it.register() }
         Log.i(TAG, "accessibility service connected")
         PhoneRegistry.controlListener?.onAccessibilityChanged(true)
@@ -117,7 +102,7 @@ class PhoneA11yService : AccessibilityService() {
     /**
      * The system requests feedback interruption, not cancellation of the phone task.
      * We own no ongoing speech or vibration feedback; keep task ownership and actions intact.
-     * Screen off, explicit stop and service teardown retain their separate stop paths.
+     * An explicit stop and service teardown retain their separate stop paths.
      */
     override fun onInterrupt() {
         Log.i(TAG, "accessibility feedback interrupted; phone task unchanged")
@@ -141,13 +126,7 @@ class PhoneA11yService : AccessibilityService() {
         super.onDestroy()
     }
 
-    /** Screen off, lock, interrupt: abort what runs, answer pending questions with STOP, tell the core. */
-    internal fun stopAll(reason: String) {
-        driver?.abort()
-        overlay?.stopAll()
-        PhoneRegistry.controlListener?.onStopAllRequested(reason)
-    }
-
+    /** The service is going away: abort what runs, answer pending questions with STOP, tell the core. */
     private fun teardown(reason: String) {
         focusInputObservation.retire()
         focusInputRetired = true
@@ -163,7 +142,6 @@ class PhoneA11yService : AccessibilityService() {
         d?.close()
         probe?.unregister()
         probe = null
-        if (receiverRegistered) { runCatching { unregisterReceiver(screenOff) }; receiverRegistered = false }
         driver = null
         overlay = null
         Log.i(TAG, "accessibility service gone: $reason")

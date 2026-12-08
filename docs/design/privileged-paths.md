@@ -121,7 +121,7 @@ Sui与Shizuku共享同一starter。选择sui后，旧兼容授予路径仍可能
 - 选择 off：先使保持意图过期；保存关闭与原有任务/显示/通道释放各按对应队列完成，成功保存才可称持久关闭。mode=off、rootSelected=false，清空 gate 缓存。
 - 切换为另一通道：清除旧保持选择，按原有流程清旧任务/连接；新通道默认不保持，用户须单独开启。
 - 手机操控总开关关闭：先撤销保持与旧 UI 意图；保存关闭与既有任务/通道释放各按对应队列完成，成功保存才可称持久关闭。WSS 已授予的系统权限不主动撤销；A11yKeeper 依据总开关停止恢复。
-- 熄屏（`BackgroundControl.interrupt`）：停止任务、释放虚拟屏；Shizuku/Sui与ADB连接断开，下个任务自行重连；root的空闲进程保留，下个任务直接复用（`PrivilegedPathPolicy.closesOnInterrupt`），否则一次熄屏就要用户重新选择root。
+- 熄屏不再中断（没有调用 `BackgroundControl.interrupt` 的入口了）：任务和已打开的虚拟屏都留着，需要屏幕的步骤自行报告「屏幕已关闭」，解锁后接着走。只有显式停止任务/关闭手机操控/服务解绑才走原有的释放路径：Shizuku/Sui与ADB连接断开，下个任务自行重连；root的空闲进程保留，下个任务直接复用（`PrivilegedPathPolicy.closesOnInterrupt`）。
 - 服务死亡、任务中断：沿用原有停止/资源释放路径；未开启保持时 root 只读连接、不静默重新 su。开启保持后可按恢复事件重新请求同一身份，但不恢复旧任务或自动切换身份。
 - engine detach：旧 UI 队列动作失效；仅取消其失效 pending，保留健康的手动 root 连接及有效保持恢复。已进入管理器的授权无法撤回。
 - App/进程重启：只有有效的显式保持设置可恢复 mode/rootSelected，并触发传输恢复。没有保存保持时仍从 off 开始；系统 WSS 权限与通道连接分别记录。

@@ -4,7 +4,7 @@ import java.util.concurrent.CopyOnWriteArrayList
 
 /**
  * The current phone task: roughly one DSH turn. It starts with the first phone tool call,
- * and ends on stop (overlay, notification, Flutter, screen off), or after [idleMs] without calls.
+ * and ends on stop (overlay, notification, Flutter), or after [idleMs] without calls.
  * A paused task is never idle, nor is one with a call still running: a pause holds the task — its
  * waiver included — until the person resumes or stops it, and the idle clock restarts on resume.
  * Holds the per-task app approvals and the per-task skip-confirmation waiver, pause, and the person's interjections

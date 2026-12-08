@@ -31,7 +31,7 @@ After a system force-stop, reopen DSH red before it can recover. Repeated failur
 
 Go back to a chat and say what you want done. While a task runs:
 
-- Keep the screen on and unlocked. Turning the screen off stops the task.
+- The task keeps running when the screen goes off or the phone is locked. Steps that need the display report that the screen is off, and go on once you unlock the phone. **Stop** on the floating bar or **Stop phone control** on the engine notification ends it.
 - Passwords, verification codes, payments and system settings are up to you (unless you turn them on under Lift limits below). When a step needs you, **Your turn** appears; tap **Continue** when you're done. When one of these rules is the reason, the card's title says so, like **Passwords and codes are yours to enter** or **System settings are yours to change**.
 - A task ends on its own when DSH makes no new move for 3 minutes.
 
